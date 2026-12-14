@@ -128,7 +128,7 @@ body{background:var(--bg);color:var(--tx);font-family:'Malgun Gothic','Apple SD 
   <div style="display:flex;align-items:center;gap:10px">
     <span class="logo">&#x1F4E6;</span>
     <div>
-      <div class="hdr-t">품질 관리 시스템 V2.3 <span style="font-size:12px;color:var(--tx3);font-weight:400">(2612090003)</span></div>
+      <div class="hdr-t">품질 관리 시스템 V2.3 <span style="font-size:12px;color:var(--tx3);font-weight:400">(2612140001)</span></div>
       <div class="hdr-s">출하 검증 시스템 &middot; 출하 검증 시스템 2 &middot; IQC &middot; 출고 후 불량 이력 조회</div>
     </div>
   </div>
@@ -1757,9 +1757,12 @@ function buildCompanyArea(pn,qty,matchedGradeKnown){
       ca.innerHTML='<div style="font-size:12px;color:var(--tx2)">조회 중...</div>';
       Promise.all([loadTovisGrid(),loadAQLGrid()]).then(function(res){
         var grade=findTovisGrade(comp,res[0])||'양산 변동검사 AQL 등급';
+        var vb=vbBoost_(comp,window._vbRows,grade);
+        var gradeHtml=vbLevelHtml_(vb?vb.g:grade,vb);
+        if(vb)grade=vb.g;
         ca.innerHTML='<div class="iqc-grid">'
           +'<span style="color:var(--tx2)">거래처</span><span style="color:var(--tx);font-weight:600">'+comp+'</span>'
-          +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+grade+'</span>'
+          +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+gradeHtml+'</span>'
           +renderSplLine(grade,qty)
           +'</div>';
       }).catch(function(err){
@@ -1799,10 +1802,13 @@ function onIqcCategoryChange(pn,qty,matchedFlag){
   box.innerHTML='<div style="font-size:12px;color:var(--tx2)">조회 중...</div>';
   loadTovisGrid().then(function(tovisRows){
     var grade=findTovisGrade(val,tovisRows)||'양산 변동검사 AQL 등급';
+    var vb=vbBoost_(val,window._vbRows,grade);
+    var gradeHtml=vbLevelHtml_(vb?vb.g:grade,vb);
+    if(vb)grade=vb.g;
     return loadAQLGrid().then(function(){
       box.innerHTML='<div class="iqc-grid">'
         +'<span style="color:var(--tx2)">거래처</span><span style="color:var(--tx);font-weight:600">'+val+'</span>'
-        +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+grade+'</span>'
+        +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+gradeHtml+'</span>'
         +renderSplLine(grade,qty)
         +'</div>';
     });
@@ -2404,12 +2410,43 @@ function riskParseIds_(text){
   parts.forEach(function(x){ if(!seen[x]){seen[x]=1;ids.push(x);} });
   return {ids:ids,total:parts.length,dup:parts.length-ids.length};
 }
-// 시트 BOX ID 와 BOX ID 기준으로 대조. BOX ID 칸이 빈 행은 판정에 쓰지 않음(표에는 그대로 보임)
+// 시트 BOX ID 칸은 한 칸 안에 여러 줄이 올 수 있음. 줄마다:
+//  · 'A#품번#날짜#LOT#001 ~ 012' 처럼 범위(~)가 있으면 → 앞 4칸(A#품번#날짜#LOT)까지만 맞으면 대상
+//  · 범위 없이 5칸이 다 있으면 → 전체가 같아야 대상 / 4칸 이하만 적혀 있으면 → 적힌 칸까지 맞으면 대상
+// BOX ID 칸이 완전히 빈 행은 대조에는 못 쓰지만 팝업·표에 그대로 표시하고 '관리자 문의' 안내를 띄움
+function riskBoxEntries_(box){
+  var out=[];
+  String(box==null?'':box).split(/[\r\n,;]+/).forEach(function(line){
+    var raw=line.trim(); if(!raw) return;
+    var u=riskNormId_(raw);
+    var isRange=/[~～∼]/.test(u);
+    var base=u.split(/[~～∼]/)[0].replace(/\s+/g,'').trim();
+    if(!base) return;
+    var t=base.split('#');
+    if(isRange||t.length<5) out.push({kind:'prefix',key:t.slice(0,4).join('#'),raw:raw});
+    else out.push({kind:'exact',key:base,raw:raw});
+  });
+  return out;
+}
+function riskEntryMatch_(e,id){
+  return e.kind==='exact' ? id===e.key : (id===e.key || id.indexOf(e.key+'#')===0);
+}
 function riskCompare_(items,ids){
-  var inSheet={}, hit=[], hitSet={};
-  items.forEach(function(it){ var k=riskNormId_(it.box); if(k) inSheet[k]=1; });
-  ids.forEach(function(x){ if(inSheet[x]&&!hitSet[x]){hitSet[x]=1;hit.push(x);} });
-  return {hit:hit,hitSet:hitSet};
+  var hit=[], hitSet={}, itemHit=[], basis={}, basisList=[];
+  items.forEach(function(it,ix){
+    var ents=riskBoxEntries_(it.box), any=false;
+    ids.forEach(function(id){
+      ents.forEach(function(e){
+        if(riskEntryMatch_(e,id)){
+          any=true;
+          if(!hitSet[id]){hitSet[id]=1;hit.push(id);}
+          if(!basis[e.raw]){basis[e.raw]=1;basisList.push(e.raw);}
+        }
+      });
+    });
+    itemHit[ix]=any;
+  });
+  return {hit:hit,hitSet:hitSet,itemHit:itemHit,basis:basisList};
 }
 // BOX ID 는 '#' 로 구분되고 두 번째 칸이 품번 (예: 1EMS598#EAU03-0011A#20261209#15#0072)
 function riskOtherPnCount_(ids,pn){
@@ -2423,10 +2460,12 @@ function riskShowPopup_(pn,items){
   ov.style.cssText='position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box';
   var th='padding:8px 10px;text-align:left;font-size:12px;color:var(--tx2);border-bottom:1px solid var(--bd);white-space:nowrap';
   var td='padding:8px 10px;font-size:13px;color:var(--tx);border-bottom:1px solid var(--bd);vertical-align:top';
+  var blankN=items.filter(function(it){return !riskBoxEntries_(it.box).length;}).length; // BOX ID 미기재 항목(품번 전체가 대상일 수 있음)
   var h='<div style="background:var(--bg);border:1.5px solid var(--red);border-radius:var(--r);padding:20px 22px;width:100%;max-width:900px;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.5)">'
     +'<div style="font-size:16px;font-weight:700;color:var(--red);margin-bottom:4px">⚠ RISK 재고 알림</div>'
     +'<div style="font-size:13px;color:var(--tx2);margin-bottom:10px">품번 <b style="color:var(--tx);font-family:Consolas,monospace">'+riskEsc_(pn)+'</b> — 현재 OPEN 기간 중인 항목 '+items.length+'건</div>'
     +'<div style="background:rgba(255,193,7,0.12);border:1px solid var(--amber);border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:13px;font-weight:700;color:var(--amber)">📌 MES 에서 UnGroup 을 진행하여 BOX IN 를 확인 하세요</div>'
+    +(blankN?'<div style="background:rgba(255,77,79,0.15);border:1.5px solid var(--red);border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:13px;font-weight:700;color:var(--red)">⚠ BOX ID 미기재 항목 '+blankN+'건 — 이 품번 전체가 대상일 수 있습니다. 관리자에게 반드시 문의하세요.</div>':'')
     // ① 검사할 BOX ID 붙여넣기 (위)
     +'<div style="font-size:12px;color:var(--tx2);margin-bottom:4px">① 검사할 BOX ID 붙여넣기 <span style="color:var(--tx3)">(줄바꿈·쉼표·공백 구분, 붙여넣으면 바로 대조)</span></div>'
     +'<textarea id="risk-ids-input" rows="5" placeholder="1EMS598#EAU03-0011A#20261209#15#0072&#10;1EMS598#EAU03-0011A#20261209#15#0071&#10;..." style="width:100%;box-sizing:border-box;background:var(--sf2);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:8px 10px;font-size:12px;font-family:Consolas,monospace;resize:vertical"></textarea>'
@@ -2441,15 +2480,16 @@ function riskShowPopup_(pn,items){
   ov.innerHTML=h;
   document.body.appendChild(ov);
   var tb=document.getElementById('risk-tbody'), res=document.getElementById('risk-result'), inp=document.getElementById('risk-ids-input');
-  function renderRows(hitSet){
+  function renderRows(cmp){
     var out='';
-    items.forEach(function(it){
+    items.forEach(function(it,ix){
       var per=(it.s||'시작 제한 없음')+' ~ '+(it.e||'종료 제한 없음');
-      var isHit=!!(hitSet&&it.box&&hitSet[riskNormId_(it.box)]);
-      var bg=isHit?'background:rgba(255,77,79,0.22);':'';
-      out+='<tr style="'+bg+'"><td style="'+td+';white-space:nowrap;color:var(--red);font-weight:700">'+(isHit?'● 대상':'')+'</td>'
+      var isHit=!!(cmp&&cmp.itemHit&&cmp.itemHit[ix]);
+      var isBlank=!riskBoxEntries_(it.box).length;
+      var bg=isHit?'background:rgba(255,77,79,0.22);':(isBlank?'background:rgba(255,193,7,0.14);':'');
+      out+='<tr style="'+bg+'"><td style="'+td+';white-space:nowrap;color:'+(isBlank&&!isHit?'var(--amber)':'var(--red)')+';font-weight:700">'+(isHit?'● 대상':(isBlank?'⚠ 문의':''))+'</td>'
         +'<td style="'+td+'">'+riskEsc_(it.co)+'</td><td style="'+td+';font-family:Consolas,monospace">'+riskEsc_(it.pn)+'</td>'
-        +'<td style="'+td+';font-family:Consolas,monospace;word-break:break-all">'+(riskEsc_(it.box)||'<span style="color:var(--tx3)">(BOX ID 없음)</span>')+'</td>'
+        +'<td style="'+td+';font-family:Consolas,monospace;word-break:break-all;white-space:pre-line">'+(riskEsc_(it.box)||'<span style="color:var(--amber)">(BOX ID 미기재 — 관리자 문의)</span>')+'</td>'
         +'<td style="'+td+';white-space:nowrap">'+riskEsc_(per)+'</td>'
         +'<td style="'+td+';white-space:pre-wrap;line-height:1.5">'+riskEsc_(it.note)+'</td></tr>';
     });
@@ -2460,17 +2500,22 @@ function riskShowPopup_(pn,items){
     if(!pr.ids.length){ res.innerHTML=''; renderRows(null); return; }
     var cmp=riskCompare_(items,pr.ids);
     var other=riskOtherPnCount_(pr.ids,pn);
+    var blankWarn=blankN?'<div style="font-size:12px;font-weight:700;color:var(--amber);margin-top:6px">⚠ BOX ID 미기재 항목 '+blankN+'건이 있어 위 대조만으로 안전하다고 볼 수 없습니다. 관리자에게 문의하세요.</div>':'';
     var note='<div style="font-size:11px;color:var(--tx3);margin-top:4px">붙여넣은 BOX ID '+pr.ids.length+'개'+(pr.dup?' (중복 '+pr.dup+'개 제외)':'')+'</div>'
-      +(other?'<div style="font-size:12px;color:var(--amber);margin-top:4px">⚠ 조회한 품번과 다른 품번의 BOX ID '+other+'개가 섞여 있습니다. 확인해 주세요.</div>':'');
+      +(other?'<div style="font-size:12px;color:var(--amber);margin-top:4px">⚠ 조회한 품번과 다른 품번의 BOX ID '+other+'개가 섞여 있습니다. 확인해 주세요.</div>':'')+blankWarn;
     if(cmp.hit.length){
       res.innerHTML='<div style="background:rgba(255,77,79,0.15);border:1.5px solid var(--red);border-radius:6px;padding:10px 12px">'
         +'<div style="font-size:14px;font-weight:700;color:var(--red)">⚠ 대상 있음 — '+cmp.hit.length+'개</div>'
-        +'<div style="font-size:12px;color:var(--tx);font-family:Consolas,monospace;margin-top:6px;max-height:120px;overflow:auto;word-break:break-all;line-height:1.6">'+cmp.hit.map(riskEsc_).join('<br>')+'</div>'+note+'</div>';
+        +'<div style="font-size:12px;color:var(--tx);font-family:Consolas,monospace;margin-top:6px;max-height:120px;overflow:auto;word-break:break-all;line-height:1.6">'+cmp.hit.map(riskEsc_).join('<br>')+'</div>'
+        +'<div style="font-size:11px;color:var(--tx3);margin-top:6px;word-break:break-all">일치 기준(시트): '+cmp.basis.map(riskEsc_).join(' / ')+'</div>'+note+'</div>';
+    } else if(blankN){
+      res.innerHTML='<div style="background:rgba(255,193,7,0.12);border:1.5px solid var(--amber);border-radius:6px;padding:10px 12px">'
+        +'<div style="font-size:14px;font-weight:700;color:var(--amber)">⚠ BOX ID 지정 항목에는 해당 없음 — 붙여넣은 '+pr.ids.length+'개 · 단, BOX ID 미기재 항목이 있어 확인 필요</div>'+note+'</div>';
     } else {
       res.innerHTML='<div style="background:var(--gd);border:1.5px solid var(--green);border-radius:6px;padding:10px 12px">'
         +'<div style="font-size:14px;font-weight:700;color:var(--green)">✓ 대상 없음 — 붙여넣은 '+pr.ids.length+'개 모두 해당 없음</div>'+note+'</div>';
     }
-    renderRows(cmp.hitSet);
+    renderRows(cmp);
   }
   renderRows(null);
   inp.addEventListener('input',doCompare);
@@ -2490,6 +2535,40 @@ function riskAlertCheck_(pn){
       if(items.length) riskShowPopup_(pn,items);
     }).catch(function(e){ try{console.warn('RISK 재고 알림 조회 실패',e);}catch(_){} });
   }catch(e){}
+}
+/* ── 업체 전반 강화: 같은 업체(A열)의 유효한 중점검사 건 중 가장 높은 수준을 검사 레벨로 적용 ── */
+function vbNorm_(s){return String(s||'').toUpperCase().replace(/\(주\)|㈜|주식회사|\(株\)|CO\.?,?\s*LTD\.?|LIMITED|[\s()\.,\-]/g,'');}
+function vbSame_(a,b){a=vbNorm_(a);b=vbNorm_(b);if(!a||!b)return false;if(a===b)return true;var sh=a.length<b.length?a:b,lo=a.length<b.length?b:a;return sh.length>=3&&lo.indexOf(sh)>=0;}
+function vbRank_(g){
+  g=String(g||'');
+  if(!g||/AQL|원복/.test(g))return {r:0,cap:0};
+  var r=0;
+  if(/G\s*-?\s*(Ⅲ|III|3)/i.test(g)||/GⅢ/.test(g))r=3;
+  else{var m=g.match(/G\s*-?\s*(\d)/i);if(m)r=parseInt(m[1],10);}
+  var c=g.match(/최대\s*([\d,]+)/);
+  return {r:r,cap:c?parseInt(c[1].replace(/,/g,''),10):1e9};
+}
+function vbStronger_(a,b){var x=vbRank_(a),y=vbRank_(b);if(x.r!==y.r)return x.r>y.r;return x.cap>y.cap;}
+function vbBoost_(vendor,rows,ownG){
+  if(!vendor||!rows||!rows.length)return null;
+  var today=riskTodayKey_();
+  function gv(row,i){if(!row.c||!row.c[i])return '';var c=row.c[i];return c.v!=null?String(c.v).trim():(c.f||'');}
+  var best=null;
+  rows.forEach(function(row){
+    var g=gv(row,6);
+    if(vbRank_(g).r===0)return;
+    if(/원복/.test(gv(row,7))||/원복/.test(gv(row,9)))return;
+    if(!vbSame_(vendor,gv(row,0)))return;
+    var b=issueDateKey_(gv(row,1));if(b&&b>today)return;
+    var j=issueDateKey_(gv(row,9));if(j&&j<today)return;
+    if(!best||vbStronger_(g,best.g))best={g:g,pn:gv(row,2),due:j,issue:b};
+  });
+  if(best&&vbStronger_(best.g,ownG))return best;
+  return null;
+}
+function vbLevelHtml_(g,vb){
+  if(!vb)return g;
+  return g+' <span title="사유 품번: '+vb.pn+'" style="font-size:11px;color:var(--amber);font-weight:700">▲ 업체 전반 강화'+(vb.due?' ~'+vb.due:'')+'</span>';
 }
 function searchIQC(){
   var pn=document.getElementById('iqc-input').value.trim().toUpperCase();
@@ -2511,6 +2590,7 @@ function searchIQC(){
     .then(function(text){
       var json=JSON.parse(text.substring(text.indexOf('{'),text.lastIndexOf('}')+1));
       var rows=json.table.rows;
+      window._vbRows=rows;
       var matched=rows.filter(function(row){
         var cell=row.c?row.c[2]:null;
         return cell&&cell.v&&String(cell.v).toUpperCase().trim()===pn;
@@ -2537,13 +2617,15 @@ function searchIQC(){
       var g=gv(latest,6)||'-';var d=fmtIssueDate_(gv(latest,1));var item=gv(latest,4);
       var photoUrl=gv(latest,10);
       window._iqcLatest={pn:pn,date:issueDateKey_(gv(latest,1)),hasPhoto:!!photoUrl};
+      var vb=vbBoost_(gv(latest,0),rows,g);
+      if(vb)g=vb.g;
       renderPhotoArea(photoUrl,d);
       loadAQLGrid().then(function(){
       re.innerHTML='<div style="background:var(--gd);border:1.5px solid var(--green);border-radius:var(--r);padding:16px;margin-bottom:12px">'
         +'<div style="font-size:11px;color:var(--green);font-weight:700;margin-bottom:10px">✓ IQC 중점검사 항목 확인됨</div>'
         +'<div class="iqc-grid">'
         +'<span style="color:var(--tx2)">품번</span><span style="color:var(--tx);font-weight:600;font-family:Consolas,monospace">'+pn+'</span>'
-        +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+g+'</span>'
+        +'<span style="color:var(--tx2)">검사 레벨</span><span style="color:var(--green);font-weight:700;font-size:16px">'+vbLevelHtml_(g,vb)+'</span>'
         +(item?'<span style="color:var(--tx2)">중점항목</span><span style="color:var(--tx)">'+item+'</span>':'')
         +(d?'<span style="color:var(--tx2)">최신 ISSUE</span><span style="color:var(--tx2);font-size:12px">'+d+'</span>':'')
         +renderSplLine(g,qty)
